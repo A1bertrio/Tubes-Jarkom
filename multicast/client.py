@@ -3,29 +3,23 @@ import os
 import time
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, Future
 
-TARGETS = [
-    {"name": "B", "host": "192.168.110.6", "port": 5001},
-    {"name": "C", "host": "192.168.110.6", "port": 5002},
-]
+# Variabel dinamis, akan diisi di fungsi main() berdasarkan input user di awal
+TARGETS = []
 
-BUFFER_SIZE = 4096
-TIMEOUT     = 30
+BUFFER_SIZE  = 4096
+TIMEOUT      = 30
+SENDER_NAME  = "A"
 
-CONTOH_KATA     = "Halo Semua Node Multicast"
-CONTOH_KALIMAT  = ("Multicast memungkinkan pengiriman data yang sama "
-                   "ke beberapa penerima sekaligus secara efisien dalam jaringan komputer.")
+CONTOH_KATA     = "Multicast Lintas Laptop"
+CONTOH_KALIMAT  = "Pengiriman data paralel ke beberapa IP laptop berbeda dalam jaringan."
 CONTOH_PARAGRAF = (
-    "Dalam arsitektur jaringan modern, multicast adalah metode pengiriman paket "
-    "data dari satu sumber ke sejumlah penerima yang terdaftar dalam grup multicast. "
-    "Berbeda dengan unicast yang hanya mengirim ke satu tujuan, atau broadcast yang "
-    "mengirim ke semua perangkat, multicast lebih efisien karena hanya menduplikasi "
-    "data di titik percabangan jaringan yang diperlukan. Protokol seperti IGMP dan PIM "
-    "digunakan untuk mengelola keanggotaan grup dan jalur distribusi multicast."
+    "Multicast dalam praktik ini dilakukan dengan menembakkan paket data TCP "
+    "secara paralel (multithreading) ke IP Address spesifik dari masing-masing node "
+    "penerima yang terhubung di dalam jaringan lokal (Wi-Fi/LAN) yang sama."
 )
 
-# Lock untuk output terminal yang aman saat multithreading
 _print_lock = threading.Lock()
 
 def safe_print(*args, **kwargs):
@@ -42,29 +36,25 @@ def format_size(size_bytes: int) -> str:
     else:
         return f"{size_bytes / 1024 ** 3:.2f} GB"
 
-# Kirim ke satu target
-def send_to_target(target: dict, data_type: str, raw_bytes: bytes,
-                   label: str, filename: str, multicast_id: str) -> dict:
-    node_name = target["name"]
-    host      = target["host"]
-    port      = target["port"]
+def send_to_node(node: dict, data_type: str, raw_bytes: bytes,
+                 label: str, filename: str, multicast_id: str) -> dict:
+    node_name = node["name"]
+    host      = node["host"]
+    port      = node["port"]
 
     # Format Header: type | size | label | multicast_id | filename
     header_str = f"{data_type}|{len(raw_bytes)}|{label}|{multicast_id}|{filename}"
     header_bytes = header_str.ljust(1024).encode('utf-8')
 
-    safe_print(f"  -> [Node {node_name}] Mengirim: {label} ({format_size(len(raw_bytes))})")
+    safe_print(f"  -> [Node {node_name}] Mengirim ke {host}:{port} | {format_size(len(raw_bytes))}")
     start_time = time.time()
 
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(TIMEOUT)
             sock.connect((host, port))
-
-            # Kirim header
             sock.sendall(header_bytes)
 
-            # Kirim payload
             if data_type == 'file':
                 total_size = len(raw_bytes)
                 for i in range(0, total_size, BUFFER_SIZE):
@@ -75,7 +65,6 @@ def send_to_target(target: dict, data_type: str, raw_bytes: bytes,
 
             elapsed = time.time() - start_time
 
-            # Terima ACK
             ack_data = b''
             while b'\n' not in ack_data:
                 chunk = sock.recv(256)
@@ -84,94 +73,86 @@ def send_to_target(target: dict, data_type: str, raw_bytes: bytes,
                 ack_data += chunk
 
             ack_str = ack_data.decode('utf-8').strip()
-            speed = (len(raw_bytes) / elapsed) if elapsed > 0 else 0
+            speed = int(len(raw_bytes) / elapsed) if elapsed > 0 else 0
 
-            # Cek respon dari server
             if ack_str.startswith('OK'):
-                safe_print(
-                    f"  [Node {node_name}] Berhasil | "
-                    f"{elapsed:.3f}s | {format_size(int(speed))}/s"
-                )
-                return {
-                    "target" : node_name,
-                    "success": True,
-                    "elapsed": elapsed,
-                    "error"  : None
-                }
+                safe_print(f"  [OK] [Node {node_name}] Berhasil | {elapsed:.3f}s | {format_size(speed)}/s")
+                return {"node": node_name, "host": host, "port": port, "success": True, "elapsed": elapsed, "speed": speed, "error": None}
             else:
-                # Ambil pesan error jika ada setelah simbol |
                 err = ack_str.split('|')[1] if '|' in ack_str else ack_str
-                safe_print(f"  [Node {node_name}] Server error: {err}")
-                return {"target": node_name, "success": False, "elapsed": elapsed, "error": err}
+                safe_print(f"  [X] [Node {node_name}] Server error: {err}")
+                return {"node": node_name, "host": host, "port": port, "success": False, "elapsed": elapsed, "speed": 0, "error": err}
 
     except socket.timeout:
-        err = f"Timeout ({TIMEOUT}s)"
-        safe_print(f"  [Node {node_name}] {err}")
-        return {"target": node_name, "success": False, "elapsed": 0, "error": err}
+        err = f"Timeout ({TIMEOUT}s) - pastikan IP {host} benar"
+        safe_print(f"  [X] [Node {node_name}] {err}")
+        return {"node": node_name, "host": host, "port": port, "success": False, "elapsed": 0, "speed": 0, "error": err}
 
     except ConnectionRefusedError:
-        err = f"Koneksi ditolak ({host}:{port})"
-        safe_print(f"  [Node {node_name}] {err}")
-        return {"target": node_name, "success": False, "elapsed": 0, "error": err}
+        err = f"Koneksi ditolak oleh {host}:{port} (Cek Firewall/Server)"
+        safe_print(f"  [X] [Node {node_name}] {err}")
+        return {"node": node_name, "host": host, "port": port, "success": False, "elapsed": 0, "speed": 0, "error": err}
 
     except Exception as e:
-        safe_print(f"  [Node {node_name}] Error: {e}")
-        return {"target": node_name, "success": False, "elapsed": 0, "error": str(e)}
+        safe_print(f"  [X] [Node {node_name}] Error tak terduga: {e}")
+        return {"node": node_name, "host": host, "port": port, "success": False, "elapsed": 0, "speed": 0, "error": str(e)}
 
-# Multicast ke semua target sekaligus
-def multicast_send(data_type: str, payload, label: str, filename: str = "",
-                   targets: list = None) -> list:
+def multicast_send(data_type: str, payload, label: str, filename: str = "", targets: list = None) -> list:
     if targets is None:
         targets = TARGETS
+
+    if not targets:
+        print("\n  [ERROR] Tidak ada node penerima terdaftar. Silakan restart program dan masukkan IP.")
+        return []
 
     if data_type == 'text':
         raw_bytes = payload.encode('utf-8')
     else:
-        raw_bytes = payload
+        raw_bytes = payload 
 
-    # ID unik untuk satu sesi multicast (untuk tracking di server)
     mc_id = str(uuid.uuid4())[:8].upper()
 
-    print("\n" + "=" * 58)
-    print(f"  MULTICAST - ID: {mc_id}")
-    print("=" * 58)
-    print(f"  Label    : {label}")
+    print("\n" + "=" * 62)
+    print(f"  MULTICAST (LINTAS LAPTOP) - ID: {mc_id}")
+    print("=" * 62)
     print(f"  Tipe     : {data_type.upper()}")
     print(f"  Ukuran   : {format_size(len(raw_bytes))}")
     if filename:
         print(f"  File     : {filename}")
-    print(f"  Penerima : {', '.join([f'Node {t["name"]}' for t in targets])}")
-    print("-" * 58)
+    semua_node = ", ".join([f"Node {t['name']}" for t in targets])
+    print(f"  Penerima : {semua_node}")
+    print("-" * 62)
 
     start_all = time.time()
     results   = []
 
-    # Kirim ke semua target secara paralel
     with ThreadPoolExecutor(max_workers=len(targets)) as executor:
-        futures = {
+        futures: dict[Future, str] = {
             executor.submit(
-                send_to_target,
-                t, data_type, raw_bytes, label, filename, mc_id
-            ): t["name"]
-            for t in targets
+                send_to_node, node, data_type, raw_bytes, label, filename, mc_id
+            ): node["name"]
+            for node in targets
         }
         for future in as_completed(futures):
-            results.append(future.result())
+            try:
+                results.append(future.result())
+            except Exception as e:
+                node_name = futures[future]
+                results.append({"node": node_name, "success": False, "elapsed": 0, "speed": 0, "error": str(e)})
 
     elapsed_total = time.time() - start_all
     ok   = sum(1 for r in results if r['success'])
     fail = len(results) - ok
 
-    print("-" * 58)
+    print("-" * 62)
     print(f"  Berhasil : {ok}/{len(results)} node")
     if fail > 0:
-        failed_nodes = [r['target'] for r in results if not r['success']]
+        failed_nodes = [r['node'] for r in results if not r['success']]
         print(f"  Gagal    : Node {', '.join(failed_nodes)}")
     print(f"  Waktu    : {elapsed_total:.3f} detik (paralel)")
 
     return results
 
-# Helper untuk multicast teks atau file
 def multicast_text(text: str, label: str) -> list:
     return multicast_send('text', text, label)
 
@@ -190,7 +171,6 @@ def minta_path_file(ekstensi_list: list) -> str:
     while True:
         path = input(f"  Path file ({ext_str}): ").strip()
         if not path:
-            print("  Path tidak boleh kosong.")
             continue
         if not os.path.isfile(path):
             print(f"  File tidak ditemukan: '{path}'")
@@ -201,90 +181,108 @@ def minta_path_file(ekstensi_list: list) -> str:
             continue
         return path
 
-# Menu utama
+def tampilkan_semua_node():
+    print("\n  Daftar Semua Node Penerima:")
+    print("  " + "-" * 44)
+    if not TARGETS:
+        print("  (Tidak ada node terdaftar)")
+    for i, n in enumerate(TARGETS, 1):
+        print(f"  {i}. Node {n['name']}  ->  {n['host']}:{n['port']}")
+    print("  " + "-" * 44)
+
 def tampilkan_menu():
-    print("=" * 58)
-    print("  1. Kirim 1-5 kata")
+    print("=" * 62)
+    print("  1. Kirim 1 - 5 kata")
     print("  2. Kirim 1 kalimat panjang")
     print("  3. Kirim 1 paragraf")
     print("  4. Kirim dokumen (txt / docx / pdf)")
-    print("  5. Kirim gambar (JPG / PNG)")
-    print("  6. Kirim suara (MP3)")
-    print("  7. Kirim video (MP4)")
-    print("  8. Kirim semua teks sekaligus (Pakai contoh)")
+    print("  5. Kirim gambar (jpg / png)")
+    print("  6. Kirim suara (mp3)")
+    print("  7. Kirim video (mp4)")
+    print("  8. Demo: Kirim semua tipe teks sekaligus")
     print("  0. Keluar")
-    print("-" * 58)
+    print("-" * 62)
 
 def main():
-    print("=" * 58)
-    print("  MULTICAST (A -> B dan C bersamaan)")
-    print("  Data yang sama dikirim ke semua penerima")
+    print("=" * 62)
+    print("  PERSIAPAN CLIENT MULTICAST LINTAS LAPTOP")
+    print("=" * 62)
+    print("  Masukkan IP Address dari laptop yang menjadi Node B dan C.")
+    print("  (Dapatkan angka IP tersebut dari layar terminal server)")
+    print("  (Tekan Enter jika ingin melewati / tidak digunakan)\n")
+    
+    ip_b = input("  IP Laptop Node B (Port 5001) : ").strip()
+    if ip_b:
+        TARGETS.append({"name": "B", "host": ip_b, "port": 5001})
+        
+    ip_c = input("  IP Laptop Node C (Port 5002) : ").strip()
+    if ip_c:
+        TARGETS.append({"name": "C", "host": ip_c, "port": 5002})
+        
+    print(f"\n  [INFO] Siap melakukan multicast ke {len(TARGETS)} node.")
 
     while True:
+        tampilkan_semua_node()
         tampilkan_menu()
         pilihan = input("  Pilihan [0-8]: ").strip()
 
         if pilihan == '1':
-            print(f"\n  Contoh: \"{CONTOH_KATA}\"")
-            teks = input("  Masukkan 1-5 kata (Enter=contoh): ").strip()
+            teks = input("  Ketik 1 hingga 5 kata (Enter = teks contoh): ").strip()
             if not teks:
                 teks = CONTOH_KATA
-            kata = ' '.join(teks.split()[:5])
-            multicast_text(kata, label=f"1-5 Kata ({len(kata.split())} kata)")
+            
+            jumlah_kata = len(teks.split())
+            if jumlah_kata > 5:
+                print("  [!] Input lebih dari 5 kata. Memotong jadi 5 kata pertama.")
+                teks = ' '.join(teks.split()[:5])
+                jumlah_kata = 5
+                
+            multicast_text(teks, label=f"Teks Kata ({jumlah_kata} kata)")
 
         elif pilihan == '2':
-            print(f"\n  Contoh: \"{CONTOH_KALIMAT[:60]}...\"")
-            teks = input("  Masukkan kalimat (Enter=contoh): ").strip()
+            teks = input("  Ketik 1 kalimat panjang (Enter = teks contoh): ").strip()
             if not teks:
                 teks = CONTOH_KALIMAT
-            multicast_text(teks, label="Kalimat Panjang")
+            multicast_text(teks, label="Teks Kalimat Panjang")
 
         elif pilihan == '3':
-            print(f"\n  Contoh paragraf siap ({len(CONTOH_PARAGRAF)} karakter)")
-            teks = input("  Masukkan paragraf (Enter=contoh): ").strip()
+            teks = input("  Ketik 1 paragraf (Enter = teks contoh): ").strip()
             if not teks:
                 teks = CONTOH_PARAGRAF
-            multicast_text(teks, label="Paragraf")
+            multicast_text(teks, label="Teks Paragraf Utuh")
 
         elif pilihan == '4':
             path = minta_path_file(['txt', 'docx', 'pdf'])
-            multicast_file(path, label="Dokumen")
+            multicast_file(path, label="Dokumen Multicast")
 
         elif pilihan == '5':
             path = minta_path_file(['jpg', 'jpeg', 'png'])
-            multicast_file(path, label="Gambar")
+            multicast_file(path, label="Gambar Multicast")
 
         elif pilihan == '6':
             path = minta_path_file(['mp3'])
-            multicast_file(path, label="Audio MP3")
+            multicast_file(path, label="Audio Multicast")
 
         elif pilihan == '7':
             path = minta_path_file(['mp4'])
-            multicast_file(path, label="Video MP4")
+            multicast_file(path, label="Video Multicast")
 
         elif pilihan == '8':
-            print("\n  Kirim kata, kalimat, paragraf secara multicast...")
             items = [
-                (CONTOH_KATA,     "1-5 Kata"),
-                (CONTOH_KALIMAT,  "Kalimat Panjang"),
-                (CONTOH_PARAGRAF, "Paragraf"),
+                (CONTOH_KATA,     "Contoh Kata"),
+                (CONTOH_KALIMAT,  "Contoh Kalimat"),
+                (CONTOH_PARAGRAF, "Contoh Paragraf"),
             ]
-            total_ok = total_fail = 0
             for teks, label in items:
-                results = multicast_text(teks, label)
-                total_ok   += sum(1 for r in results if r['success'])
-                total_fail += sum(1 for r in results if not r['success'])
-                time.sleep(0.2)
-
-            print(f"\n  [SELESAI] Total: {total_ok+total_fail} pengiriman | "
-                  f"{total_ok} berhasil | {total_fail} gagal")
+                multicast_text(teks, label)
+                time.sleep(0.3)
 
         elif pilihan == '0':
-            print("\n  Client multicast dihentikan. Sampai jumpa!\n")
+            print("\n  Client dihentikan. Sampai jumpa!\n")
             break
 
         else:
-            print("\n  Pilihan tidak valid. Masukkan angka 0-8.")
+            print("\n  Pilihan tidak valid. Silakan pilih 0 - 8.")
 
 if __name__ == '__main__':
     main()

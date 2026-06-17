@@ -1,6 +1,6 @@
-# Usage:
-# Node B: python server.py --name B --port 5001
-# Node C: python server.py --name C --port 5002
+# Usage di Terminal:
+# Laptop Pertama (Node B): python server.py --name B --port 5001
+# Laptop Kedua   (Node C): python server.py --name C --port 5002
 
 import socket
 import os
@@ -8,8 +8,8 @@ import threading
 import time
 import argparse
 
-DEFAULT_HOST = '192.168.110.6'
-DEFAULT_PORT = 5001 
+DEFAULT_HOST = '0.0.0.0'
+DEFAULT_PORT = 5001          
 DEFAULT_NAME = 'B'
 BUFFER_SIZE  = 4096
 
@@ -33,21 +33,18 @@ def receive_all(conn: socket.socket, size: int) -> bytes:
     return data
 
 def handle_client(conn: socket.socket, addr: tuple, save_dir: str, node_name: str):
-    # Handler setiap koneksi masuk dalam thread terpisah
     thread_name = threading.current_thread().name
-    print(f"\n [Node {node_name}][{thread_name}] Koneksi dari {addr[0]}:{addr[1]}")
+    print(f"\n  ┌─ [Node {node_name}][{thread_name}] Koneksi lintas laptop dari {addr[0]}:{addr[1]}")
     start_time = time.time()
 
     try:
-        # Terima header
         raw_header = receive_all(conn, 1024)
         if not raw_header:
-            print(f" [Node {node_name}] Header kosong, abaikan.")
+            print(f"  [Node {node_name}] Header kosong, abaikan.")
             return
 
         header_str = raw_header.decode('utf-8').strip()
         
-        # Format Client: type | size | label | multicast_id | filename
         parts = header_str.split('|')
         
         if len(parts) < 4:
@@ -57,6 +54,9 @@ def handle_client(conn: socket.socket, addr: tuple, save_dir: str, node_name: st
         data_size    = int(parts[1])
         label        = parts[2]
         multicast_id = parts[3]
+        
+        # Ekstensi file (seperti .mp3, .mp4, .pdf) sudah tertanam di dalam variabel filename ini
+        # karena dibawa langsung dari header yang dikirim oleh Client.
         filename     = parts[4] if len(parts) > 4 else 'unknown_file'
 
         print(f"  |  Multicast ID : {multicast_id}")
@@ -64,26 +64,31 @@ def handle_client(conn: socket.socket, addr: tuple, save_dir: str, node_name: st
         print(f"  |  Label        : {label}")
         print(f"  |  Ukuran       : {format_size(data_size)}")
 
-        # Proses data
+        # BLOK TEKS: Menangani 1-5 kata, 1 kalimat panjang, maupun 1 paragraf penuh
         if data_type == 'text':
             raw_data = receive_all(conn, data_size)
             text     = raw_data.decode('utf-8')
             elapsed  = time.time() - start_time
             preview  = text if len(text) <= 80 else text[:77] + "..."
+            
             print(f"  |  Konten       : \"{preview}\"")
-            print(f" [Node {node_name}] [OK] Teks diterima dalam {elapsed:.3f} detik")
+            print(f"  [Node {node_name}] [OK] Teks diterima dalam {elapsed:.3f} detik")
 
+        # BLOK FILE: Menangani TXT, DOCX, PDF, JPG, PNG, MP3, hingga MP4
         elif data_type == 'file':
             os.makedirs(save_dir, exist_ok=True)
-
+            
+            # Server menggabungkan folder 'received_nodeB' dengan nama file asli (misal: 'video.mp4')
             save_path = os.path.join(save_dir, filename)
-            # Hindari overwrite menggunakan time stamp
+            
             if os.path.exists(save_path):
                 name, ext = os.path.splitext(filename)
                 save_path = os.path.join(save_dir, f"{name}_{int(time.time())}{ext}")
 
             received_bytes = 0
             with open(save_path, 'wb') as f:
+                # Aliran byte akan terus ditulis sampai ukurannya sama dengan data_size.
+                # Ini menjamin file MP4 500MB pun akan terunduh dengan sempurna.
                 while received_bytes < data_size:
                     chunk = conn.recv(min(BUFFER_SIZE, data_size - received_bytes))
                     if not chunk:
@@ -93,27 +98,28 @@ def handle_client(conn: socket.socket, addr: tuple, save_dir: str, node_name: st
 
             elapsed = time.time() - start_time
             speed   = (data_size / elapsed) if elapsed > 0 else 0
-            print(f"\n  |  Disimpan ke  : {save_path}")
-            print(f" [Node {node_name}] [OK] File diterima {elapsed:.3f}s "
-                  f"({format_size(int(speed))}/s)")
+            
+            print(f"  |  Disimpan ke  : {save_path}")
+            print(f"  [Node {node_name}] [OK] File diterima {elapsed:.3f}s ({format_size(int(speed))}/s)")
+
         else:
-            print(f" [Node {node_name}] [ERROR] Tipe tidak dikenal: '{data_type}'")
+            print(f"  [Node {node_name}] [ERROR] Tipe tidak dikenal: '{data_type}'")
             return
 
-        # Kirim ACK
-        ack_msg = f"OK | Node {node_name} berhasil menerima data\n"
+        # Kirim ACK kembali
+        ack_msg = f"OK|Node {node_name} berhasil menerima data\n"
         conn.sendall(ack_msg.encode('utf-8'))
 
     except ValueError as e:
-        print(f" [ERROR] Header tidak valid: {e}")
+        print(f"  [ERROR] Header tidak valid: {e}")
         try:
-            conn.sendall(f"ERROR | Format header salah\n".encode('utf-8'))
+            conn.sendall(f"ERROR|Format header salah\n".encode('utf-8'))
         except Exception:
             pass
     except ConnectionError as e:
-        print(f" [ERROR] Koneksi: {e}")
+        print(f"  [ERROR] Koneksi: {e}")
     except Exception as e:
-        print(f" [ERROR] Tidak terduga: {e}")
+        print(f"  [ERROR] Tidak terduga: {e}")
     finally:
         conn.close()
 
@@ -121,15 +127,24 @@ def start_server(host: str, port: int, node_name: str):
     save_dir  = f"received_node{node_name}"
     os.makedirs(save_dir, exist_ok=True)
 
-    print("=" * 60)
-    print(f"  MULTICAST SERVER — Node {node_name}")
-    print("=" * 60)
-    print(f"  Host         : {host}")
+    # Deteksi IP Lokal untuk diberitahukan ke pengirim
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('8.8.8.8', 80))
+        ip_lokal = s.getsockname()[0]
+    except Exception:
+        ip_lokal = '127.0.0.1'
+    finally:
+        s.close()
+
+    print("=" * 62)
+    print(f"  MULTICAST SERVER — Node {node_name} (LINTAS LAPTOP)")
+    print("=" * 62)
+    print(f"  IP Address   : {ip_lokal}  <-- Berikan IP ini ke Client!")
     print(f"  Port         : {port}")
     print(f"  Simpan ke    : ./{save_dir}/")
-    print(f"  Buffer       : {format_size(BUFFER_SIZE)}")
-    print("=" * 60)
-    print(f"  Node {node_name} siap menerima multicast...")
+    print("=" * 62)
+    print(f"  Node {node_name} siap menerima data...")
     print("  (Tekan Ctrl+C untuk berhenti)\n")
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
@@ -155,12 +170,9 @@ def start_server(host: str, port: int, node_name: str):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Multicast Server Node')
-    parser.add_argument('--name', type=str,  default=DEFAULT_NAME,
-                        help='Nama node, contoh: B atau C')
-    parser.add_argument('--port', type=int,  default=DEFAULT_PORT,
-                        help='Port server (default: 5001)')
-    parser.add_argument('--host', type=str,  default=DEFAULT_HOST,
-                        help='Host bind (default: 192.168.110.6)')
+    parser.add_argument('--name', type=str,  default=DEFAULT_NAME)
+    parser.add_argument('--port', type=int,  default=DEFAULT_PORT)
+    parser.add_argument('--host', type=str,  default=DEFAULT_HOST)
     args = parser.parse_args()
 
     start_server(args.host, args.port, args.name)
