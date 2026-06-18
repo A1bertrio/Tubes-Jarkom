@@ -20,6 +20,7 @@ CONTOH_PARAGRAF = (
     "penerima yang terhubung di dalam jaringan lokal (Wi-Fi/LAN) yang sama."
 )
 
+# mencegah output yang saling tumpang tindih
 _print_lock = threading.Lock()
 
 def safe_print(*args, **kwargs):
@@ -36,6 +37,7 @@ def format_size(size_bytes: int) -> str:
     else:
         return f"{size_bytes / 1024 ** 3:.2f} GB"
 
+# Fungsi untuk mengirim data ke satu node
 def send_to_node(node: dict, data_type: str, raw_bytes: bytes,
                  label: str, filename: str, multicast_id: str) -> dict:
     node_name = node["name"]
@@ -48,13 +50,15 @@ def send_to_node(node: dict, data_type: str, raw_bytes: bytes,
 
     safe_print(f"  -> [Node {node_name}] Mengirim ke {host}:{port} | {format_size(len(raw_bytes))}")
     start_time = time.time()
-
+    
+    # membuka koneksi TCP ke node penerima
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(TIMEOUT)
             sock.connect((host, port))
             sock.sendall(header_bytes)
 
+            # file akan dikirim dalam potongan-potongan sebesar BUFFER_SIZE, agar tidak membebani memori
             if data_type == 'file':
                 total_size = len(raw_bytes)
                 for i in range(0, total_size, BUFFER_SIZE):
@@ -65,6 +69,7 @@ def send_to_node(node: dict, data_type: str, raw_bytes: bytes,
 
             elapsed = time.time() - start_time
 
+            # Menunggu ACK dari server
             ack_data = b''
             while b'\n' not in ack_data:
                 chunk = sock.recv(256)
@@ -97,6 +102,7 @@ def send_to_node(node: dict, data_type: str, raw_bytes: bytes,
         safe_print(f"  [X] [Node {node_name}] Error tak terduga: {e}")
         return {"node": node_name, "host": host, "port": port, "success": False, "elapsed": 0, "speed": 0, "error": str(e)}
 
+# mengirim data ke beberapa node secara bersamaan
 def multicast_send(data_type: str, payload, label: str, filename: str = "", targets: list = None) -> list:
     if targets is None:
         targets = TARGETS
@@ -126,6 +132,7 @@ def multicast_send(data_type: str, payload, label: str, filename: str = "", targ
     start_all = time.time()
     results   = []
 
+    # Menggunakan ThreadPoolExecutor untuk mengirim data ke semua node secara paralel
     with ThreadPoolExecutor(max_workers=len(targets)) as executor:
         futures: dict[Future, str] = {
             executor.submit(
@@ -133,6 +140,7 @@ def multicast_send(data_type: str, payload, label: str, filename: str = "", targ
             ): node["name"]
             for node in targets
         }
+        # Mengumpulkan hasil dari semua thread
         for future in as_completed(futures):
             try:
                 results.append(future.result())

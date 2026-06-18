@@ -8,6 +8,7 @@ SERVER_PORT  = 5000
 BUFFER_SIZE  = 4096
 TIMEOUT      = 30
 
+# output print dari thread tidak saling tumpang tindih
 _print_lock = threading.Lock()
 
 def safe_print(*args, **kwargs):

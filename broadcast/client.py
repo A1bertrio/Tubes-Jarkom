@@ -142,7 +142,6 @@ def broadcast_send(data_type: str, payload, label: str, filename: str = "") -> l
     elapsed_total = time.time() - start_all
     ok          = [r for r in results if r['success']]
     fail        = [r for r in results if not r['success']]
-    avg_speed   = sum(r['speed'] for r in ok) // len(ok) if ok else 0
 
     print("─" * 62)
     print(f"  RINGKASAN BROADCAST")
@@ -194,41 +193,16 @@ def tampilkan_semua_node():
     print("  " + "─" * 44)
     print(f"  Total : {len(ALL_NODES)} node\n")
 
-def ping_node(node: dict) -> dict:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(3)
-            s.connect((node["host"], node["port"]))
-        return {"name": node["name"], "online": True,  "error": None}
-    except Exception as e:
-        return {"name": node["name"], "online": False, "error": str(e)}
-
-def cek_semua_node():
-    print("\n  Mengecek status jaringan semua node...")
-    print("  " + "─" * 44)
-
-    with ThreadPoolExecutor(max_workers=len(ALL_NODES)) as executor:
-        results = list(executor.map(ping_node, ALL_NODES))
-
-    online = [r for r in results if r['online']]
-    offline = [r for r in results if not r['online']]
-
-    for r in results:
-        status = "ONLINE " if r['online'] else "OFFLINE"
-        print(f"  Node {r['name']}  {status}")
-
-    print("  " + "─" * 44)
-    if offline:
-        print(f"\n  [!] MATIKAN FIREWALL di laptop yang Offline!")
-
 def tampilkan_menu():
     print("=" * 62)
-    print("  1. Kirim kata singkat")
-    print("  2. Kirim dokumen (txt / docx / pdf)")
-    print("  3. Kirim gambar (JPG / PNG)")
-    print("  4. Kirim video (MP4)")
+    print("  1. Kirim 1 - 5 kata")
+    print("  2. Kirim 1 kalimat panjang")
+    print("  3. Kirim 1 paragraf")
+    print("  4. Kirim dokumen (txt / docx / pdf)")
+    print("  5. Kirim gambar (JPG / PNG)")
+    print("  6. Kirim suara (MP3)")
+    print("  7. Kirim video (MP4)")
     print("  8. Demo: Broadcast semua tipe teks sekaligus")
-    print("  9. Cek status semua laptop (ping)")
     print("  0. Keluar")
     print("-" * 62)
 
@@ -255,24 +229,36 @@ def main():
 
     while True:
         tampilkan_menu()
-        pilihan = input("  Pilihan [0-9]: ").strip()
+        pilihan = input("  Pilihan [0-8]: ").strip()
 
         if pilihan == '1':
-            teks = input("  Masukkan 1-5 kata: ").strip() or CONTOH_KATA
+            teks = input("  Masukkan 1-5 kata (Enter = teks contoh): ").strip() or CONTOH_KATA
             kata = ' '.join(teks.split()[:5])
-            broadcast_text(kata, label=f"1-5 Kata")
+            broadcast_text(kata, label="Teks Kata Pendek")
 
         elif pilihan == '2':
-            path = minta_path_file(['txt', 'docx', 'pdf'])
-            broadcast_file(path, label="Dokumen")
+            teks = input("  Masukkan 1 kalimat panjang (Enter = teks contoh): ").strip() or CONTOH_KALIMAT
+            broadcast_text(teks, label="Teks Kalimat Panjang")
 
         elif pilihan == '3':
-            path = minta_path_file(['jpg', 'jpeg', 'png'])
-            broadcast_file(path, label="Gambar")
+            teks = input("  Masukkan 1 paragraf (Enter = teks contoh): ").strip() or CONTOH_PARAGRAF
+            broadcast_text(teks, label="Teks Paragraf Utuh")
 
         elif pilihan == '4':
+            path = minta_path_file(['txt', 'docx', 'pdf'])
+            broadcast_file(path, label="Dokumen Broadcast")
+
+        elif pilihan == '5':
+            path = minta_path_file(['jpg', 'jpeg', 'png'])
+            broadcast_file(path, label="Gambar Broadcast")
+
+        elif pilihan == '6':
+            path = minta_path_file(['mp3'])
+            broadcast_file(path, label="Audio Broadcast")
+
+        elif pilihan == '7':
             path = minta_path_file(['mp4'])
-            broadcast_file(path, label="Video MP4")
+            broadcast_file(path, label="Video Broadcast")
 
         elif pilihan == '8':
             print("\n  Broadcast kata, kalimat, dan paragraf...")
@@ -285,15 +271,12 @@ def main():
                 broadcast_text(teks, label)
                 time.sleep(0.3)
 
-        elif pilihan == '9':
-            cek_semua_node()
-
         elif pilihan == '0':
             print("\n  Broadcast client dihentikan. Sampai jumpa!\n")
             break
 
         else:
-            print("\n  Pilihan tidak valid.")
+            print("\n  Pilihan tidak valid. Silakan masukkan angka 0-8.")
 
 if __name__ == '__main__':
     main()

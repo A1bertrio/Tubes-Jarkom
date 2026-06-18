@@ -142,7 +142,16 @@ def handle_client(conn: socket.socket, addr: tuple, save_dir: str, node_name: st
 def start_server(host: str, port: int, node_name: str):
     # Fungsi utama yang bertugas menghidupkan dan menjaga server tetap berjalan
     save_dir = f"received_node{node_name}"              
-    os.makedirs(save_dir, exist_ok=True)                
+    os.makedirs(save_dir, exist_ok=True) 
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('8.8.8.8', 80))
+        ip_lokal = s.getsockname()[0]
+    except Exception:
+        ip_lokal = '127.0.0.1'
+    finally:
+        s.close()               
 
     # Cetak banner dan konfigurasi server ke layar terminal
     print("=" * 62)
